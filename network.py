@@ -1,10 +1,7 @@
-import json
 import time
 import torch
 import torch.nn as nn
 import torch.optim as optim
-import numpy as np
-from collections import deque
 import random
 
 # 常数
@@ -18,26 +15,25 @@ EPOCHS = 10
 LR = 1e-3
 DEVICE = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
+
 class BoardNet(nn.Module):
-    """五子棋价值网络"""
+    """五子棋价值网络：输出黑棋胜率估计。"""
+
     def __init__(self):
         super().__init__()
-        # 初始卷积层
         self.initial_conv = nn.Sequential(
             nn.Conv2d(in_channels=2, out_channels=64, kernel_size=3, padding=1),
             nn.ReLU(True),
-            nn.BatchNorm2d(64)
+            nn.BatchNorm2d(64),
         )
-        
-        # 残差块组
+
         self.res_blocks = nn.Sequential(
             self._make_residual_block(64, 64),
             self._make_residual_block(64, 128),
             self._make_residual_block(128, 128),
-            self._make_residual_block(128, 256)
+            self._make_residual_block(128, 256),
         )
-        
-        # 全局平均池化和分类器
+
         self.global_pool = nn.AdaptiveAvgPool2d((1, 1))
         self.classifier = nn.Sequential(
             nn.Flatten(),
@@ -45,35 +41,33 @@ class BoardNet(nn.Module):
             nn.Linear(256, 64),
             nn.ReLU(True),
             nn.Linear(64, 1),
-            nn.Sigmoid()
+            nn.Sigmoid(),
         )
 
     def _make_residual_block(self, in_channels, out_channels):
-        """创建残差块"""
+        """创建残差块。"""
         if in_channels != out_channels:
-            # 通道数不匹配时使用1x1卷积调整
             shortcut = nn.Sequential(
                 nn.Conv2d(in_channels, out_channels, 1, stride=2),
-                nn.BatchNorm2d(out_channels)
+                nn.BatchNorm2d(out_channels),
             )
             conv_block = nn.Sequential(
                 nn.Conv2d(in_channels, out_channels, 3, stride=2, padding=1),
                 nn.BatchNorm2d(out_channels),
                 nn.ReLU(True),
                 nn.Conv2d(out_channels, out_channels, 3, padding=1),
-                nn.BatchNorm2d(out_channels)
+                nn.BatchNorm2d(out_channels),
             )
         else:
-            # 通道数匹配时直接连接
             shortcut = nn.Identity()
             conv_block = nn.Sequential(
                 nn.Conv2d(in_channels, out_channels, 3, padding=1),
                 nn.BatchNorm2d(out_channels),
                 nn.ReLU(True),
                 nn.Conv2d(out_channels, out_channels, 3, padding=1),
-                nn.BatchNorm2d(out_channels)
+                nn.BatchNorm2d(out_channels),
             )
-        
+
         return ResidualBlock(conv_block, shortcut)
 
     def forward(self, x):
@@ -84,45 +78,19 @@ class BoardNet(nn.Module):
         return x
 
     def train_model(self, training_data, epochs=5):
-        """训练模型"""
-        optimizer = optim.Adam(self.parameters(), lr=LR)
-        criterion = nn.MSELoss()
-        
-        # 准备数据
-        states = torch.stack([data[0] for data in training_data])
-        rewards = torch.stack([data[1] for data in training_data])
+        """训练模型。"""
+        train_model(self, training_data, epochs)
 
-        dataset = torch.utils.data.TensorDataset(
-            states,
-            rewards
-        )
-        dataloader = torch.utils.data.DataLoader(dataset, batch_size=BATCH_SIZE, shuffle=True)
-        
-        self.train()
-        for epoch in range(epochs):
-            total_loss = 0
-            for batch_states, batch_rewards in dataloader:
-                batch_states = batch_states.to(DEVICE)
-                batch_rewards = batch_rewards.to(DEVICE)
-                
-                optimizer.zero_grad()
-                predictions = self(batch_states).squeeze()
-                loss = criterion(predictions, batch_rewards)
-                loss.backward()
-                optimizer.step()
-                
-                total_loss += loss.item()
-                
-            print(f"Epoch {epoch+1}/{epochs}, Loss: {total_loss/len(dataloader):.4f}")
 
 class ResidualBlock(nn.Module):
-    """残差块实现"""
+    """残差块实现。"""
+
     def __init__(self, conv_block, shortcut):
         super().__init__()
         self.conv_block = conv_block
         self.shortcut = shortcut
         self.relu = nn.ReLU(True)
-    
+
     def forward(self, x):
         residual = self.shortcut(x)
         out = self.conv_block(x)
@@ -130,60 +98,57 @@ class ResidualBlock(nn.Module):
         out = self.relu(out)
         return out
 
+
 class GomokuBoard:
-    """五子棋棋盘"""
+    """五子棋棋盘。"""
+
     def __init__(self, size, win_num, device):
         self.device = device
         self.size = size
         self.win_num = win_num
         self.board = torch.zeros((size, size), dtype=torch.float32, device=device)
-        self.current_player = 1
+        self.current_player = BLACK_CHESS
 
     def reset(self):
-        """重置棋盘"""
+        """重置棋盘。"""
         self.board.zero_()
-        self.current_player = 1
+        self.current_player = BLACK_CHESS
 
     def get_state(self):
-        """获取当前状态"""
-        # 2个通道：黑棋、白棋
-        black = (self.board == BLACK_CHESS).float()    # 黑棋
-        white = (self.board == WHITE_CHESS).float()    # 白棋
+        """获取当前状态，2 个通道分别表示黑棋和白棋。"""
+        black = (self.board == BLACK_CHESS).float()
+        white = (self.board == WHITE_CHESS).float()
         return torch.stack([black, white], dim=0)
 
     def is_valid_move(self, x, y):
-        """检查移动是否有效"""
-        return (0 <= x < self.size and 0 <= y < self.size) and self.board[x, y] == 0
+        """检查移动是否有效。"""
+        return (0 <= x < self.size and 0 <= y < self.size) and self.board[x, y] == SPACE_CHESS
 
     def make_move(self, x, y):
-        """落子"""
+        """落子，返回 (是否成功, 胜者)。"""
         if not self.is_valid_move(x, y):
             return False, None
 
         self.board[x, y] = self.current_player
         game_over = self.check_winner(x, y)
         winner = self.current_player if game_over else None
-        self.current_player = 3 - self.current_player  # 切换玩家
+        self.current_player = BLACK_CHESS + WHITE_CHESS - self.current_player
         return True, winner
 
     def check_winner(self, x, y):
-        """检查是否有玩家获胜"""
+        """检查最后一步是否形成五连。"""
         player = self.board[x, y]
         directions = [(0, 1), (1, 0), (1, 1), (1, -1)]
-        
+
         for dx, dy in directions:
             count = 1
-            # 正向检查
             nx, ny = x + dx, y + dy
-            while (0 <= nx < self.size and 0 <= ny < self.size and 
-                   self.board[nx, ny] == player):
+            while 0 <= nx < self.size and 0 <= ny < self.size and self.board[nx, ny] == player:
                 count += 1
                 nx += dx
                 ny += dy
-            # 反向检查
             nx, ny = x - dx, y - dy
-            while (0 <= nx < self.size and 0 <= ny < self.size and 
-                   self.board[nx, ny] == player):
+            while 0 <= nx < self.size and 0 <= ny < self.size and self.board[nx, ny] == player:
                 count += 1
                 nx -= dx
                 ny -= dy
@@ -191,122 +156,266 @@ class GomokuBoard:
                 return True
         return False
 
-    def get_valid_actions(self, steps):
-        """获取所有有效动作"""        
-        # 剪枝，只获取self.board中心steps * steps这个矩阵的有效动作
-        empty_positions = (self.board == 0).nonzero()
-        if steps >= self.size:
-            return [(pos[0].item(), pos[1].item()) for pos in empty_positions]
+    def get_valid_actions(self, steps=None):
+        """获取所有有效动作。优先返回已有棋子附近的空位，减少搜索分支。"""
+        empty_positions = (self.board == SPACE_CHESS).nonzero()
+        if len(empty_positions) == self.size * self.size:
+            center = self.size // 2
+            return [(center, center)]
 
-        center_start = (self.size - steps) // 2
-        center_end = center_start + steps
-        return [
-            (pos[0].item(), pos[1].item()) for pos in empty_positions 
-            if center_start <= pos[0].item() < center_end and center_start <= pos[1].item() < center_end
-        ]
+        actions = self.get_neighbor_actions(radius=2)
+        if actions:
+            return actions
+        return [(pos[0].item(), pos[1].item()) for pos in empty_positions]
+
+    def get_neighbor_actions(self, radius=2):
+        """返回棋子周围 radius 格内的空位。"""
+        stones = (self.board != SPACE_CHESS).nonzero()
+        candidates = set()
+        for stone in stones:
+            x, y = stone[0].item(), stone[1].item()
+            for dx in range(-radius, radius + 1):
+                for dy in range(-radius, radius + 1):
+                    nx, ny = x + dx, y + dy
+                    if self.is_valid_move(nx, ny):
+                        candidates.add((nx, ny))
+        return sorted(candidates)
+
+    def is_full(self):
+        return not bool((self.board == SPACE_CHESS).any().item())
+
 
 class GomokuAI:
-    """五子棋AI"""
-    def __init__(self, board: GomokuBoard, model=None):
+    """五子棋 AI：优先使用规则搜索；可选价值网络作为辅助评估。"""
+
+    WIN_SCORE = 10_000_000
+    PATTERN_SCORE = {
+        0: 0,
+        1: 2,
+        2: 20,
+        3: 300,
+        4: 20_000,
+        5: WIN_SCORE,
+    }
+
+    def __init__(self, board: GomokuBoard, model=None, search_depth=2, candidate_limit=16):
         self.board = board
-        if model is not None:
-            self.model = model.to(DEVICE)
-        else:
-            self.model = BoardNet().to(DEVICE)
-        # 黑棋获胜奖励
+        self.model = model.to(DEVICE) if model is not None else None
+        self.search_depth = search_depth
+        self.candidate_limit = candidate_limit
         self.black_winner_reward = 1.0
-        # 白棋获胜奖励
         self.white_winner_reward = 0.0
-        # 平局奖励
         self.draw_reward = 0.5
 
     def select_best_action(self, actions):
-        """使用模型选择最优动作"""
-        # 获取当前状态
-        current_state = self.board.get_state()
-        player_channel = self.board.current_player - 1
+        """选择当前玩家的最优动作，返回 (落子后状态, 动作)。"""
+        if not actions:
+            return None, None
+
+        player = int(self.board.current_player)
+        best_action = self._choose_action(actions, player)
+        next_state = self.board.get_state().clone()
+        next_state[player - 1, best_action[0], best_action[1]] = 1
+        return next_state, best_action
+
+    def _choose_action(self, actions, player):
+        winning_move = self._find_immediate_win(actions, player)
+        if winning_move is not None:
+            return winning_move
+
+        opponent = self._opponent(player)
+        blocking_move = self._find_immediate_win(actions, opponent)
+        if blocking_move is not None:
+            return blocking_move
+
+        ordered_actions = self._order_actions(actions, player)[:self.candidate_limit]
+        best_score = -float('inf')
+        best_action = ordered_actions[0]
+        alpha = -float('inf')
+        beta = float('inf')
+
+        for x, y in ordered_actions:
+            self.board.board[x, y] = player
+            if self.board.check_winner(x, y):
+                score = self.WIN_SCORE
+            else:
+                score = -self._negamax(self.search_depth - 1, opponent, -beta, -alpha)
+            self.board.board[x, y] = SPACE_CHESS
+
+            if score > best_score:
+                best_score = score
+                best_action = (x, y)
+            alpha = max(alpha, best_score)
+        return best_action
+
+    def _negamax(self, depth, player, alpha, beta):
+        if depth == 0 or self.board.is_full():
+            return self._evaluate(player)
+
+        actions = self._order_actions(self.board.get_valid_actions(), player)[:self.candidate_limit]
+        if not actions:
+            return 0
+
+        opponent = self._opponent(player)
+        best_score = -float('inf')
+        for x, y in actions:
+            self.board.board[x, y] = player
+            if self.board.check_winner(x, y):
+                score = self.WIN_SCORE + depth
+            else:
+                score = -self._negamax(depth - 1, opponent, -beta, -alpha)
+            self.board.board[x, y] = SPACE_CHESS
+
+            best_score = max(best_score, score)
+            alpha = max(alpha, score)
+            if alpha >= beta:
+                break
+        return best_score
+
+    def _order_actions(self, actions, player):
+        center = self.board.size // 2
+        return sorted(
+            actions,
+            key=lambda action: (
+                self._move_score(action, player),
+                -abs(action[0] - center) - abs(action[1] - center),
+            ),
+            reverse=True,
+        )
+
+    def _move_score(self, action, player):
+        x, y = action
+        opponent = self._opponent(player)
+        self.board.board[x, y] = player
+        attack = self._local_score(x, y, player)
+        self.board.board[x, y] = SPACE_CHESS
+
+        self.board.board[x, y] = opponent
+        defense = self._local_score(x, y, opponent)
+        self.board.board[x, y] = SPACE_CHESS
+        return attack * 1.15 + defense
+
+    def _local_score(self, x, y, player):
+        score = 0
+        for dx, dy in [(0, 1), (1, 0), (1, 1), (1, -1)]:
+            count = 1
+            open_ends = 0
+            nx, ny = x + dx, y + dy
+            while 0 <= nx < self.board.size and 0 <= ny < self.board.size and self.board.board[nx, ny] == player:
+                count += 1
+                nx += dx
+                ny += dy
+            if 0 <= nx < self.board.size and 0 <= ny < self.board.size and self.board.board[nx, ny] == SPACE_CHESS:
+                open_ends += 1
+
+            nx, ny = x - dx, y - dy
+            while 0 <= nx < self.board.size and 0 <= ny < self.board.size and self.board.board[nx, ny] == player:
+                count += 1
+                nx -= dx
+                ny -= dy
+            if 0 <= nx < self.board.size and 0 <= ny < self.board.size and self.board.board[nx, ny] == SPACE_CHESS:
+                open_ends += 1
+
+            if count >= self.board.win_num:
+                score += self.WIN_SCORE
+            elif open_ends > 0:
+                score += self.PATTERN_SCORE.get(count, 0) * open_ends
+        return score
+
+    def _evaluate(self, player):
+        opponent = self._opponent(player)
+        score = self._evaluate_windows(player) - self._evaluate_windows(opponent) * 1.05
+        if self.model is not None:
+            score += self._model_score(player) * 50
+        return score
+
+    def _evaluate_windows(self, player):
+        total = 0
+        size = self.board.size
+        win_num = self.board.win_num
+        opponent = self._opponent(player)
+        board = self.board.board
+        directions = [(0, 1), (1, 0), (1, 1), (1, -1)]
+
+        for x in range(size):
+            for y in range(size):
+                for dx, dy in directions:
+                    end_x = x + (win_num - 1) * dx
+                    end_y = y + (win_num - 1) * dy
+                    if not (0 <= end_x < size and 0 <= end_y < size):
+                        continue
+                    own = 0
+                    opp = 0
+                    for i in range(win_num):
+                        value = board[x + i * dx, y + i * dy]
+                        if value == player:
+                            own += 1
+                        elif value == opponent:
+                            opp += 1
+                    if opp == 0:
+                        total += self.PATTERN_SCORE.get(own, 0)
+        return total
+
+    def _model_score(self, player):
         self.model.eval()
         with torch.no_grad():
-            batch_size = len(actions)
-            next_states = torch.empty((batch_size, 2, self.board.size, self.board.size), 
-                                 dtype=torch.float32, device=DEVICE)
+            black_win_rate = float(self.model(self.board.get_state().unsqueeze(0)).squeeze().item())
+        return black_win_rate if player == BLACK_CHESS else 1.0 - black_win_rate
 
-            for i, action in enumerate(actions):
-                # 模拟落子后的状态
-                x, y = action
+    def _find_immediate_win(self, actions, player):
+        for x, y in self._order_actions(actions, player):
+            self.board.board[x, y] = player
+            is_win = self.board.check_winner(x, y)
+            self.board.board[x, y] = SPACE_CHESS
+            if is_win:
+                return (x, y)
+        return None
 
-                # 赋值当前状态
-                next_states[i].copy_(current_state)
-
-                # 行动后状态
-                next_states[i, player_channel, x, y] = 1
-
-            # 批量评估所有动作的价值
-            values = self.model(next_states).squeeze()
-
-            # 选择价值最高的动作
-            best_idx = torch.argmax(values).item()
-            return next_states[best_idx], actions[best_idx]
+    @staticmethod
+    def _opponent(player):
+        return BLACK_CHESS + WHITE_CHESS - player
 
     def explore(self, game_idx, valid_actions):
-        """动作探索"""
-        # 获取探索度
+        """动作探索。"""
         epsilon = self.get_dynamic_epsilon(game_idx)
         if random.random() < epsilon:
-            # 获取当前状态
-            current_state = self.board.get_state()
+            current_state = self.board.get_state().clone()
             player_channel = self.board.current_player - 1
-            # 随机探索
             random_action = random.choice(valid_actions)
             x, y = random_action
             current_state[player_channel, x, y] = 1
             return current_state, random_action
-
-        # 选择当下最优解
         return self.select_best_action(valid_actions)
 
     def self_play(self, num_steps, num_games=10):
-        """AI自我对弈生成训练数据"""
+        """AI 自我对弈生成训练数据。"""
         training_data = []
-        
+
         for game_idx in range(num_steps * num_games + 1, num_steps * num_games + num_games + 1):
             self.board.reset()
             game_history = []
 
-            steps = 0
             start_time = time.time()
             while True:
-                steps += 1
-                # 获取合法动作
-                # s = time.time()
-                valid_actions = self.board.get_valid_actions(steps)
-                # print('动作获取耗时： %.2f 秒' % (time.time() - s))
+                valid_actions = self.board.get_valid_actions()
                 if not valid_actions:
                     print('平局', end=' ')
                     self.collect_training_data(training_data, game_history, self.draw_reward)
                     break
-                
-                # 探索
-                # s = time.time()
+
                 state, action = self.explore(game_idx, valid_actions)
-                # print('动作选择耗时：%.2f 秒' % (time.time() - s))
                 x, y = action
-                
-                # 记录当前状态
                 game_history.append((state, action))
 
-                # 执行动作
                 success, winner = self.board.make_move(x, y)
                 if not success:
                     print('落子失败')
                     continue
 
-                # 游戏继续
                 if winner is None:
                     continue
 
-                # 游戏结束
-                if winner == 1:
+                if winner == BLACK_CHESS:
                     print('黑棋获胜', end='，')
                     self.collect_training_data(training_data, game_history, self.black_winner_reward)
                 else:
@@ -318,63 +427,43 @@ class GomokuAI:
         return training_data
 
     def get_dynamic_epsilon(self, game_idx, scale=100, min_epsilon=0.01, max_epsilon=1):
-        """根据游戏进度动态调整探索度"""
+        """根据游戏进度动态调整探索度。"""
         return min(max_epsilon, max(min_epsilon, 1 / (game_idx / scale)))
 
     def collect_training_data(self, training_data, game_history, reward):
-        """收集训练数据"""
-        reward_tensor = torch.tensor(reward)
-        # 为所有历史状态分配奖励
-        for history_state, history_action in game_history:
-            # 此处traning_data中都是新建的tensor，没有进行tensor复用，可能会有比较大的tensor创建与销毁开销
-            training_data.append((history_state, reward_tensor))
-
-            # 数据增强，此处没有进行数据去重，不知道去重后会不会造成不公平的现象
-
-            # 水平翻转
-            flipped_h = history_state.flip(dims=[2])  # 对宽度维度操作
-            training_data.append((flipped_h, reward_tensor))
-
-            # 垂直翻转
-            flipped_v = history_state.flip(dims=[1])  # 对高度维度操作
-            training_data.append((flipped_v, reward_tensor))
-
-            # 主对角线翻转
-            transposed = history_state.transpose(1, 2)  # 转置
-            training_data.append((transposed, reward_tensor))
-
-            # 副对角线翻转
-            anti_transposed = history_state.flip(dims=[1, 2]).transpose(1, 2)
-            training_data.append((anti_transposed, reward_tensor))
-
-            # 顺时针旋转90度
-            rotated_90 = history_state.rot90(k=1, dims=[1, 2])
-            training_data.append((rotated_90, reward_tensor))
-
-            # 顺时针旋转180度
-            rotated_180 = history_state.rot90(k=2, dims=[1, 2])
-            training_data.append((rotated_180, reward_tensor))
-
-            # 顺时针旋转270度
-            rotated_270 = history_state.rot90(k=3, dims=[1, 2])
-            training_data.append((rotated_270, reward_tensor))
+        """收集训练数据，并做 8 种棋盘对称增强。"""
+        reward_tensor = torch.tensor(reward, dtype=torch.float32)
+        for history_state, _ in game_history:
+            variants = [
+                history_state,
+                history_state.flip(dims=[2]),
+                history_state.flip(dims=[1]),
+                history_state.transpose(1, 2),
+                history_state.flip(dims=[1, 2]).transpose(1, 2),
+                history_state.rot90(k=1, dims=[1, 2]),
+                history_state.rot90(k=2, dims=[1, 2]),
+                history_state.rot90(k=3, dims=[1, 2]),
+            ]
+            for state in variants:
+                training_data.append((state.clone(), reward_tensor))
         return training_data
 
+
 def train_model(model, training_data, epochs=5):
-    """训练模型"""
+    """训练模型。"""
+    if not training_data:
+        print('没有训练数据，跳过训练。')
+        return
+
     optimizer = optim.Adam(model.parameters(), lr=LR)
     criterion = nn.MSELoss()
-    
-    # 准备数据
+
     states = torch.stack([data[0] for data in training_data])
     rewards = torch.stack([data[1] for data in training_data])
 
-    dataset = torch.utils.data.TensorDataset(
-        states,
-        rewards
-    )
+    dataset = torch.utils.data.TensorDataset(states, rewards)
     dataloader = torch.utils.data.DataLoader(dataset, batch_size=BATCH_SIZE, shuffle=True)
-    
+
     model.train()
     for epoch in range(epochs):
         total_loss = 0
@@ -382,38 +471,27 @@ def train_model(model, training_data, epochs=5):
         for batch_states, batch_rewards in dataloader:
             batch_states = batch_states.to(DEVICE)
             batch_rewards = batch_rewards.to(DEVICE)
-            
+
             optimizer.zero_grad()
             predictions = model(batch_states).squeeze()
             loss = criterion(predictions, batch_rewards)
             loss.backward()
             optimizer.step()
-            
+
             total_loss += loss.item()
 
-        print(f"Epoch {epoch+1}/{epochs}, loss: {total_loss/len(dataloader):.4f}, cost: {time.time() - start:.2f}s")
+        print(f"Epoch {epoch + 1}/{epochs}, loss: {total_loss / len(dataloader):.4f}, cost: {time.time() - start:.2f}s")
 
-# 使用示例
+
 if __name__ == "__main__":
-    # 创建棋盘
     board = GomokuBoard(15, 5, DEVICE)
-    # 创建AI
-    ai = GomokuAI(board)
+    model = BoardNet().to(DEVICE)
+    ai = GomokuAI(board, model=model)
     steps = 10000
     for i in range(steps):
-        # 自我对弈生成数据并训练
         print("开始自我对弈...")
         training_data = ai.self_play(i, num_games=10)
         print(f"生成了 {len(training_data)} 个训练样本")
-        # 训练模型
         print("开始训练模型...")
         ai.model.train_model(training_data, epochs=5)
-        # 训练数据保存
-        if i > 1000:
-            filename = f"train_data_step_{i}.json"
-            with open(filename, "w", encoding="utf-8") as f:
-                json.dump(ai.model.buffers, f, ensure_ascii=False, indent=4)
-        # 保存模型
-        # torch.save(ai.model.state_dict(), f'model/gomoku_ai_step_{i + 1}.pth')
-        # print(f"模型已保存为 gomoku_ai_step_{i + 1}.pth")
-        torch.save(ai.model.state_dict(), f'model/gomoku_ai.pth')
+        torch.save(ai.model.state_dict(), 'gomoku_ai.pth')
